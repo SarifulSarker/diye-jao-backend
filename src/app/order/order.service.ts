@@ -1,0 +1,433 @@
+import { Injectable } from '@nestjs/common';
+import { PaymentStatus, Users } from '@prisma/client';
+import { randomUUID } from 'crypto';
+
+import { PrismaService } from '../modules/prisma/prisma.service';
+import * as dayjs from 'dayjs';
+import { CreateOrderDto, UpdateOrderStatusDto } from './dto';
+
+import { ActionLogger } from 'utils/action-logger';
+import { ErrorLogger } from 'utils/error-logger';
+import { calculateFinalPrice } from 'utils/discount-price-calculate';
+// একবার DELIVERED/CANCELLED হয়ে গেলে আর কোথাও যাওয়া যাবে না
+const TERMINAL_STATUSES = ['DELIVERED', 'CANCELLED'];
+
+@Injectable()
+export class OrderService {
+  constructor(
+    private prisma: PrismaService,
+    private actionLogger: ActionLogger,
+    private errorLogger: ErrorLogger,
+  ) {}
+
+  async createOrder(dto: CreateOrderDto, issuer: Users) {
+    try {
+      // ─────────────────────────────────────────────
+      // 1. Validate order items
+      // ─────────────────────────────────────────────
+      if (!dto.items || dto.items.length === 0) {
+        return {
+          status: 400,
+          message: 'Order must contain at least one item',
+        };
+      }
+
+      // ─────────────────────────────────────────────
+      // 2. Get all menu item IDs
+      // ─────────────────────────────────────────────
+      const menuItemIds = dto.items.map((item) => item.menuItemId);
+
+      // Remove duplicate IDs for DB query
+      const uniqueMenuItemIds = [...new Set(menuItemIds)];
+
+      const menuItems = await this.prisma.menuItem.findMany({
+        where: {
+          id: {
+            in: uniqueMenuItemIds,
+          },
+        },
+      });
+
+      // ─────────────────────────────────────────────
+      // 3. Check menu items exist
+      // ─────────────────────────────────────────────
+      if (menuItems.length !== uniqueMenuItemIds.length) {
+        const foundIds = new Set(menuItems.map((item) => item.id));
+
+        const missingIds = uniqueMenuItemIds.filter((id) => !foundIds.has(id));
+
+        return {
+          status: 404,
+          message: 'One or more menu items not found',
+          missingMenuItemIds: missingIds,
+        };
+      }
+
+      // ─────────────────────────────────────────────
+      // 4. Calculate subtotal
+      //    Restaurant is automatically detected
+      //    from each MenuItem
+      // ─────────────────────────────────────────────
+      let subtotal = 0;
+
+      const orderItemsData = dto.items.map((item) => {
+        const menuItem = menuItems.find((menu) => menu.id === item.menuItemId);
+
+        if (!menuItem) {
+          throw new Error(`Menu item ${item.menuItemId} not found`);
+        }
+
+        const price = calculateFinalPrice(
+          Number(menuItem.price),
+          menuItem.discountType,
+          menuItem.discountValue ? Number(menuItem.discountValue) : null,
+        );
+
+        subtotal += price * item.quantity;
+
+        return {
+          menuItemId: item.menuItemId,
+
+          // Restaurant automatically comes
+          // from MenuItem
+          restaurantId: menuItem.restaurantId,
+
+          quantity: item.quantity,
+
+          // Store actual price at order time
+          priceAtOrder: price,
+        };
+      });
+
+      // ─────────────────────────────────────────────
+      // 5. Delivery fee & total
+      // ─────────────────────────────────────────────
+      const deliveryFee = dto.deliveryFee ?? 0;
+
+      const total = subtotal + deliveryFee;
+
+      // ─────────────────────────────────────────────
+      // 6. Transaction
+      // ─────────────────────────────────────────────
+      const result = await this.prisma.$transaction(async (tx) => {
+        // User's existing order count
+        const orderCount = await tx.order.count({
+          where: {
+            customerId: issuer.id,
+          },
+        });
+
+        const userOrderCount = orderCount + 1;
+
+        // YYYYMMDD
+        const now = new Date();
+
+        const year = now.getFullYear();
+        const month = String(now.getMonth() + 1).padStart(2, '0');
+        const day = String(now.getDate()).padStart(2, '0');
+
+        const date = `${year}${month}${day}`;
+
+        // User UUID short version
+        const shortUuid = issuer.uuid
+          .replace(/-/g, '')
+          .slice(0, 6)
+          .toUpperCase();
+
+        // ORD-YYYYMMDD-USER_ORDER_COUNT-SHORT_UUID
+        const orderNumber = `ORD-${date}-${userOrderCount}-${shortUuid}`;
+
+        // ─────────────────────────────────────────
+        // Create Order
+        // ─────────────────────────────────────────
+        const order = await tx.order.create({
+          data: {
+            orderNumber,
+
+            deliveryAddress: dto.deliveryAddress,
+
+            subtotal,
+            deliveryFee,
+            total,
+
+            customerId: issuer.id,
+
+            items: {
+              create: orderItemsData,
+            },
+          },
+
+          include: {
+            items: {
+              include: {
+                menuItem: true,
+                restaurant: true,
+              },
+            },
+          },
+        });
+
+        // ─────────────────────────────────────────
+        // ✅ নতুন — প্রতিটা menu item এর totalOrderedCount বাড়াও
+        // (quantity অনুযায়ী increment, atomic update)
+        // ─────────────────────────────────────────
+        await Promise.all(
+          orderItemsData.map((item) =>
+            tx.menuItem.update({
+              where: { id: item.menuItemId },
+              data: {
+                totalOrderedCount: {
+                  increment: item.quantity,
+                },
+              },
+            }),
+          ),
+        );
+
+        return {
+          order,
+        };
+      });
+
+      // ─────────────────────────────────────────────
+      // 7. Action Log
+      // ─────────────────────────────────────────────
+      await this.actionLogger.logAction(
+        {
+          referenceId: result.order.id,
+          refereceType: 'ORDER_MANAGEMENT',
+          action: 'CREATE',
+          context: 'OrderService - createOrder',
+          description: `Order ${result.order.orderNumber} created by ${issuer.name}`,
+          additionalInfo: null,
+        },
+        issuer.id,
+      );
+
+      // ─────────────────────────────────────────────
+      // 8. Response
+      // ─────────────────────────────────────────────
+      return {
+        status: 201,
+        message: 'Order created successfully',
+        data: result,
+      };
+    } catch (error) {
+      return await this.errorLogger.errorlogger({
+        errorMessage: 'Error creating order',
+        errorStack: error,
+        context: 'OrderService - createOrder',
+      });
+    }
+  }
+
+  async getAllOrders(query: any) {
+    try {
+      const page = query.page ? Number(query.page) - 1 : 0;
+      const pageSize = query.pageSize ? Number(query.pageSize) : 10;
+
+      let filter: any = {};
+
+      if (query.search) {
+        filter.customer = {
+          phone: {
+            contains: query.search,
+          },
+        };
+      }
+
+      if (query.status) {
+        filter.status = query.status;
+      }
+
+      if (query.restaurantId) {
+        filter.restaurantId = Number(query.restaurantId);
+      }
+
+      // dateFrom/dateTo না পাঠালে filter apply হবে না (= "All Orders")
+      // dateFrom = dateTo পাঠালে সেই একদিনের অর্ডার (= "Today")
+      if (query.dateFrom || query.dateTo) {
+        filter.createdAt = {};
+
+        if (query.dateFrom) {
+          filter.createdAt.gte = dayjs(query.dateFrom).startOf('day').toDate();
+        }
+
+        if (query.dateTo) {
+          filter.createdAt.lte = dayjs(query.dateTo).endOf('day').toDate();
+        }
+      }
+
+      const [total, orders] = await Promise.all([
+        this.prisma.order.count({
+          where: filter,
+        }),
+
+        this.prisma.order.findMany({
+          where: filter,
+
+          include: {
+            customer: {
+              select: {
+                id: true,
+                name: true,
+                phone: true,
+              },
+            },
+
+            items: {
+              include: {
+                menuItem: true,
+
+                restaurant: {
+                  select: {
+                    id: true,
+                    name: true,
+                  },
+                },
+              },
+            },
+          },
+
+          orderBy: {
+            createdAt: 'desc',
+          },
+
+          skip: query.pageLess ? 0 : page * pageSize,
+
+          take: query.pageLess ? undefined : pageSize,
+        }),
+      ]);
+
+      return {
+        status: 200,
+        message: 'Orders fetched successfully',
+        data: orders,
+        meta: {
+          total,
+          page: page + 1,
+          pageSize,
+          totalPages: Math.ceil(total / pageSize),
+        },
+      };
+    } catch (error) {
+      return await this.errorLogger.errorlogger({
+        errorMessage: 'Error fetching orders',
+        errorStack: error,
+        context: 'OrderService - getAllOrders',
+      });
+    }
+  }
+
+  async getOrderByUuid(uuid: string, issuer: Users) {
+    try {
+      const order = await this.prisma.order.findFirst({
+        where: { uuid },
+        select: {
+          id: true,
+          uuid: true,
+          orderNumber: true,
+          status: true,
+          deliveryAddress: true,
+          subtotal: true,
+          deliveryFee: true,
+          total: true,
+          createdAt: true,
+          updatedAt: true,
+          customerId: true,
+          customer: {
+            select: { id: true, name: true, phone: true },
+          },
+          restaurant: true,
+          items: {
+            include: { menuItem: true },
+          },
+          payment: true,
+        },
+      });
+
+      if (!order) {
+        return {
+          status: 404,
+          message: 'Order not found',
+        };
+      }
+
+      // ✅ Ownership check — শুধু order-এর owner নিজেই এটা দেখতে পারবে
+      // (পরে admin/staff role থাকলে এখানে সেই check-ও যোগ করা যাবে)
+      if (order.customerId !== issuer.id) {
+        return {
+          status: 403,
+          message: 'You are not authorized to view this order',
+        };
+      }
+
+      return {
+        status: 200,
+        message: 'Order fetched successfully',
+        data: order,
+      };
+    } catch (error) {
+      return await this.errorLogger.errorlogger({
+        errorMessage: 'Error fetching order',
+        errorStack: error,
+        context: 'OrderService - getOrderByUuid',
+      });
+    }
+  }
+
+  async updateOrderStatus(
+    uuid: string,
+    dto: UpdateOrderStatusDto,
+    issuer: Users,
+  ) {
+    try {
+      const order = await this.prisma.order.findFirst({
+        where: { uuid },
+      });
+
+      if (!order) {
+        return {
+          status: 404,
+          message: 'Order not found',
+        };
+      }
+
+      if (TERMINAL_STATUSES.includes(order.status)) {
+        return {
+          status: 400,
+          message: `Order is already ${order.status.toLowerCase()} and cannot be changed further`,
+        };
+      }
+
+      const updated = await this.prisma.order.update({
+        where: { uuid },
+        data: { status: dto.status },
+      });
+
+      await this.actionLogger.logAction(
+        {
+          referenceId: updated.id,
+          refereceType: 'ORDER_MANAGEMENT',
+          action: 'STATUS_CHANGE',
+          context: 'OrderService - updateOrderStatus',
+          description: `Order ${updated.orderNumber} status changed from ${order.status} to ${updated.status} by ${issuer.name}`,
+          additionalInfo: null,
+        },
+        issuer.id,
+      );
+
+      return {
+        status: 200,
+        message: 'Order status updated successfully',
+        data: updated,
+      };
+    } catch (error) {
+      return await this.errorLogger.errorlogger({
+        errorMessage: 'Error updating order status',
+        errorStack: error,
+        context: 'OrderService - updateOrderStatus',
+      });
+    }
+  }
+}

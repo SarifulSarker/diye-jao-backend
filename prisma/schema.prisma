@@ -1,0 +1,301 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DEV_DB_URL")
+}
+
+enum UserRole {
+  CUSTOMER
+  ADMIN
+}
+
+enum OrderStatus {
+  PENDING
+
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH_ON_DELIVERY
+  BKASH
+  NAGAD
+  CARD
+}
+
+model Users {
+  id       Int     @id @default(autoincrement())
+  uuid     String  @unique @default(uuid())
+  name     String
+  phone    String  @unique
+  email    String? @unique
+  password String
+
+  profileImg String?
+  roleId     Int?
+  roleInfo   Roles?   @relation(fields: [roleId], references: [id])
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  isActive Boolean @default(true)
+
+  orders     Order[]
+  reviews    Review[]
+  actionLogs ActionLogs[]
+
+  @@map("users")
+}
+
+// 
+model Roles {
+  id          Int      @id @default(autoincrement())
+  uuid        String   @unique @default(uuid())
+  role        String   @unique
+  context     String
+  permissions Json?    @default("{}")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users Users[]
+
+  @@map("roles")
+}
+
+model Restaurant {
+  id      Int     @id @default(autoincrement())
+  uuid    String  @unique @default(uuid())
+  name    String
+  logoUrl String?
+  address String
+
+  isOpen    Boolean  @default(true)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  // note: no ownerId — admins manage all restaurants directly
+
+  categories Category[]
+  menuItems  MenuItem[]
+  orders     Order[]
+  reviews    Review[]
+  orderItems OrderItem[]
+
+  @@map("restaurants")
+}
+
+model Category {
+  id        Int      @id @default(autoincrement())
+  uuid      String   @unique @default(uuid())
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // self-relation — parent/child hierarchy
+  parent   Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  parentId Int?
+  children Category[] @relation("CategoryHierarchy")
+
+  menuItems    MenuItem[]
+  restaurant   Restaurant? @relation(fields: [restaurantId], references: [id])
+  restaurantId Int?
+
+  @@unique([name, parentId]) // একই parent এর নিচে একই নাম দুইবার না
+  @@map("categories")
+}
+
+enum DiscountType {
+  FLAT
+  PERCENTAGE
+}
+
+model MenuItem {
+  id          Int     @id @default(autoincrement())
+  uuid        String  @unique @default(uuid())
+  name        String
+  description String?
+  price       Decimal @db.Decimal(10, 2)
+  imageUrl    String?
+  isAvailable Boolean @default(true)
+
+  discountType  DiscountType?
+  discountValue Decimal?      @db.Decimal(10, 2)
+
+  isCombo    Boolean @default(false) // ✅ নতুন — এই item টা combo কিনা
+  isFeatured Boolean @default(false) // ✅ নতুন — hero banner/top-এ promote হবে কিনা
+
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  restaurantId Int
+
+  homepagePosition  Int? @unique // ✅ নতুন — 1 থেকে 8, null মানে shelf-এ নেই
+  totalOrderedCount Int? @default(0)
+
+  category   Category? @relation(fields: [categoryId], references: [id])
+  categoryId Int?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orderItems OrderItem[]
+  offer      Offer? // ✅ optional reverse relation
+
+  @@map("menu_items")
+}
+
+model Offer {
+  id          Int       @id @default(autoincrement())
+  uuid        String    @unique @default(uuid())
+  title       String
+  description String?
+  imageUrl    String?
+  isActive    Boolean   @default(false)
+  startDate   DateTime?
+  endDate     DateTime?
+
+  // ✅ price/isCombo সরানো হলো — এখন MenuItem-ই একমাত্র সত্য (source of truth)
+  menuItem   MenuItem? @relation(fields: [menuItemId], references: [id])
+  menuItemId Int?      @unique // একটা MenuItem-এ একটাই active promo banner থাকবে
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("offers")
+}
+
+model Order {
+  id          Int         @id @default(autoincrement())
+  uuid        String      @unique @default(uuid())
+  orderNumber String      @unique
+  status      OrderStatus @default(PENDING)
+
+  deliveryAddress String
+
+  subtotal    Decimal @db.Decimal(10, 2)
+  deliveryFee Decimal @default(0) @db.Decimal(10, 2)
+  total       Decimal @db.Decimal(10, 2)
+
+  customer   Users @relation(fields: [customerId], references: [id])
+  customerId Int
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  items        OrderItem[]
+  payment      Payment?
+  restaurant   Restaurant? @relation(fields: [restaurantId], references: [id])
+  restaurantId Int?
+
+  @@index([customerId, status])
+  @@index([customerId, createdAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id   Int    @id @default(autoincrement())
+  uuid String @unique @default(uuid())
+
+  quantity     Int
+  priceAtOrder Decimal @db.Decimal(10, 2)
+
+  order   Order @relation(fields: [orderId], references: [id])
+  orderId Int
+
+  menuItem   MenuItem @relation(fields: [menuItemId], references: [id])
+  menuItemId Int
+
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  restaurantId Int
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("order_items")
+}
+
+model DeliveryCharge {
+  id       Int     @id @default(autoincrement())
+  uuid     String  @unique @default(uuid())
+  areaName String  @unique
+  charge   Decimal @db.Decimal(10, 2)
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("delivery_charges")
+}
+
+model Payment {
+  id            Int           @id @default(autoincrement())
+  uuid          String        @unique @default(uuid())
+  amount        Decimal       @db.Decimal(10, 2)
+  method        PaymentMethod
+  status        PaymentStatus @default(UNPAID)
+  transactionId String?
+  paidAt        DateTime?
+
+  order   Order @relation(fields: [orderId], references: [id])
+  orderId Int   @unique
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("payments")
+}
+
+model Review {
+  id        Int      @id @default(autoincrement())
+  uuid      String   @unique @default(uuid())
+  rating    Int
+  comment   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      Users    @relation(fields: [userId], references: [id])
+  userId    Int
+
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  restaurantId Int
+
+  @@map("reviews")
+}
+
+model ErrorLogs {
+  id           Int     @id @default(autoincrement())
+  uuid         String  @unique @default(uuid())
+  errorMessage String?
+  errorStack   String?
+  context      String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("error_logs")
+}
+
+model ActionLogs {
+  id             Int     @id @default(autoincrement())
+  uuid           String  @unique @default(uuid())
+  referenceId    Int?
+  refereceType   String?
+  action         String
+  context        String
+  description    String?
+  additionalInfo Json?
+
+  issuerId Int
+  userInfo Users @relation(fields: [issuerId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("action_logs")
+}
