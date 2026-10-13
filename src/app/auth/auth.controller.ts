@@ -1,6 +1,13 @@
 import { Body, Controller, Post, Req, Res } from '@nestjs/common';
 import { AuthService } from './auth.service';
-import { CreateUserDto, LoginDto, ResetPasswordDto, SendForgetPasswordOtpDto, VerifyForgetPasswordOtpDto, VerifySignupOtpDto } from './dto/auth.dto';
+import {
+  CreateUserDto,
+  LoginDto,
+  ResetPasswordDto,
+  SendForgetPasswordOtpDto,
+  VerifyForgetPasswordOtpDto,
+  VerifySignupOtpDto,
+} from './dto/auth.dto';
 import { Response } from 'express';
 import { GetIssuer, PublicRoute } from '@app/decorators';
 import { Users } from '@prisma/client';

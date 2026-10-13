@@ -113,7 +113,10 @@ export class MenuItemService {
       const page = query.page ? Number(query.page) - 1 : 0;
       const pageSize = query.pageSize ? Number(query.pageSize) : 10;
 
-      let filter: any = {};
+      const filter = {
+        ...query.filter, // তোমার existing filter building logic যেটা আগে থেকে আছে
+        isAvailable: true, // ✅ সবসময় শুধু available item-ই আসবে
+      };
 
       if (query.search) {
         filter.name = { contains: query.search, mode: 'insensitive' };
@@ -472,36 +475,20 @@ export class MenuItemService {
 
   async getTopSellingMenuItems(limit = 2) {
     try {
-      const topSelling = await this.prisma.orderItem.groupBy({
-        by: ['menuItemId'],
-        _sum: {
-          quantity: true,
-        },
-        orderBy: {
-          _sum: {
-            quantity: 'desc',
-          },
-        },
-        take: limit,
-      });
-
-      if (!topSelling.length) {
-        return {
-          status: 200,
-          message: 'No top selling items found',
-          data: [],
-        };
-      }
-
-      const menuItemIds = topSelling.map((item) => item.menuItemId);
-
-      const menuItems = await this.prisma.menuItem.findMany({
+      const topSelling = await this.prisma.menuItem.findMany({
         where: {
-          id: {
-            in: menuItemIds,
-          },
           isAvailable: true,
+          totalOrderedCount: {
+            gt: 0, // যেসব item এখনো একবারও order হয়নি সেগুলো বাদ
+          },
         },
+
+        orderBy: {
+          totalOrderedCount: 'desc',
+        },
+
+        take: limit,
+
         include: {
           restaurant: {
             select: {
@@ -521,29 +508,19 @@ export class MenuItemService {
         },
       });
 
-      // groupBy result-এর selling order preserve করা
-      const data = topSelling
-        .map((selling) => {
-          const menuItem = menuItems.find(
-            (item) => item.id === selling.menuItemId,
-          );
-
-          if (!menuItem) return null;
-
-          return {
-            ...menuItem,
-            totalSold: selling._sum.quantity ?? 0,
-          };
-        })
-        .filter(Boolean);
-
       return {
         status: 200,
-        message: 'Top selling menu items fetched successfully',
-        data,
+        message: topSelling.length
+          ? 'Top selling menu items fetched successfully'
+          : 'No top selling items found',
+        data: topSelling,
       };
     } catch (error) {
-      throw error;
+      return await this.errorLogger.errorlogger({
+        errorMessage: 'Error fetching top selling menu items',
+        errorStack: error,
+        context: 'MenuItemService - getTopSellingMenuItems',
+      });
     }
   }
 }

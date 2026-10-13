@@ -34,7 +34,7 @@ const imageUploadConfig = {
 export class OfferController {
   constructor(private readonly offerService: OfferService) {}
 
-   @PublicRoute()
+  @PublicRoute()
   @Get('active')
   async getActiveOffer(@Res() res: Response) {
     const result = await this.offerService.getActiveOffer();
@@ -116,6 +116,10 @@ export class OfferController {
     return res.status(result.status).send(result);
   }
 
+  @Permissions({
+    permissionModule: PermissionModules.OFFER,
+    permissions: [ModulePermissions.UPDATE],
+  })
   @Put(':id/deactivate')
   async deactivateOffer(
     @Param('id', ParseIntPipe) id: number,

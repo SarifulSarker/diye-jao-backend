@@ -11,6 +11,7 @@ export enum PermissionModules {
   DASHBOARD = 'DASHBOARD',
   SETTINGS = 'SETTINGS',
   OFFER = 'OFFER',
+  LOG = 'LOG',
 }
 
 export const PUBLIC_PERMISSION_MODULE = 'PUBLIC_PERMISSION_MODULE';

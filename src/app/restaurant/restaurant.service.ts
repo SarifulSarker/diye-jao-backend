@@ -3,10 +3,7 @@ import { Users } from '@prisma/client';
 
 import { PrismaService } from '../modules/prisma/prisma.service';
 
-import {
-  CreateRestaurantDto,
-  UpdateRestaurantDto,
-} from './dto';
+import { CreateRestaurantDto, UpdateRestaurantDto } from './dto';
 
 import { ActionLogger } from 'utils/action-logger';
 import { ErrorLogger } from 'utils/error-logger';
@@ -19,17 +16,13 @@ export class RestaurantService {
     private errorLogger: ErrorLogger,
   ) {}
 
-  async createRestaurant(
-    dto: CreateRestaurantDto,
-    issuer: Users,
-  ) {
+  async createRestaurant(dto: CreateRestaurantDto, issuer: Users) {
     try {
-      const existingRestaurant =
-        await this.prisma.restaurant.findFirst({
-          where: {
-            name: dto.name,
-          },
-        });
+      const existingRestaurant = await this.prisma.restaurant.findFirst({
+        where: {
+          name: dto.name,
+        },
+      });
 
       if (existingRestaurant) {
         return {
@@ -38,16 +31,15 @@ export class RestaurantService {
         };
       }
 
-      const restaurant =
-        await this.prisma.restaurant.create({
-          data: {
-            name: dto.name,
-            logoUrl: dto.logoUrl,
-            address: dto.address,
-            isOpen: dto.isOpen ?? true,
-            isActive: dto.isActive ?? true,
-          },
-        });
+      const restaurant = await this.prisma.restaurant.create({
+        data: {
+          name: dto.name,
+          logoUrl: dto.logoUrl,
+          address: dto.address,
+          isOpen: dto.isOpen ?? true,
+          isActive: dto.isActive ?? true,
+        },
+      });
 
       await this.actionLogger.logAction(
         {
@@ -87,15 +79,14 @@ export class RestaurantService {
 
   async getAllRestaurant(query: any) {
     try {
-      const page = query.page
-        ? Number(query.page) - 1
-        : 0;
+      const page = query.page ? Number(query.page) - 1 : 0;
 
-      const pageSize = query.pageSize
-        ? Number(query.pageSize)
-        : 10;
+      const pageSize = query.pageSize ? Number(query.pageSize) : 10;
 
-      let filter: any = {};
+      const filter = {
+        ...query.filter, // তোমার existing filter building logic যেটা আগে থেকে আছে
+        isActive: true, // ✅ সবসময় শুধু available item-ই আসবে
+      };
 
       if (query.search) {
         filter.name = {
@@ -105,35 +96,29 @@ export class RestaurantService {
         };
       }
 
-      const [total, restaurants] =
-        await Promise.all([
-          this.prisma.restaurant.count({
-            where: filter,
-          }),
+      const [total, restaurants] = await Promise.all([
+        this.prisma.restaurant.count({
+          where: filter,
+        }),
 
-          this.prisma.restaurant.findMany({
-            where: filter,
+        this.prisma.restaurant.findMany({
+          where: filter,
 
-            include: {
-              categories: true,
-              menuItems: true,
-              orders: true,
-             
-            },
+          include: {
+            categories: true,
+            menuItems: true,
+            orders: true,
+          },
 
-            orderBy: {
-              createdAt: 'desc',
-            },
+          orderBy: {
+            createdAt: 'desc',
+          },
 
-            skip: query.pageLess
-              ? 0
-              : page * pageSize,
+          skip: query.pageLess ? 0 : page * pageSize,
 
-            take: query.pageLess
-              ? undefined
-              : pageSize,
-          }),
-        ]);
+          take: query.pageLess ? undefined : pageSize,
+        }),
+      ]);
 
       return {
         status: 200,
@@ -149,9 +134,7 @@ export class RestaurantService {
 
           pageSize,
 
-          totalPages: Math.ceil(
-            total / pageSize,
-          ),
+          totalPages: Math.ceil(total / pageSize),
         },
       };
     } catch (error) {
@@ -167,19 +150,18 @@ export class RestaurantService {
 
   async getRestaurantById(id: string) {
     try {
-      const restaurant =
-        await this.prisma.restaurant.findFirst({
-          where: {
-            id: Number(id),
-          },
+      const restaurant = await this.prisma.restaurant.findFirst({
+        where: {
+          id: Number(id),
+        },
 
-          include: {
-            categories: true,
-            menuItems: true,
-            orders: true,
-            reviews: true,
-          },
-        });
+        include: {
+          categories: true,
+          menuItems: true,
+          orders: true,
+          reviews: true,
+        },
+      });
 
       if (!restaurant) {
         return {
@@ -207,18 +189,13 @@ export class RestaurantService {
     }
   }
 
-  async updateRestaurant(
-    id: string,
-    dto: UpdateRestaurantDto,
-    issuer: Users,
-  ) {
+  async updateRestaurant(id: string, dto: UpdateRestaurantDto, issuer: Users) {
     try {
-      const restaurant =
-        await this.prisma.restaurant.findFirst({
-          where: {
-            id: Number(id),
-          },
-        });
+      const restaurant = await this.prisma.restaurant.findFirst({
+        where: {
+          id: Number(id),
+        },
+      });
 
       if (!restaurant) {
         return {
@@ -228,20 +205,16 @@ export class RestaurantService {
         };
       }
 
-      if (
-        dto.name &&
-        dto.name !== restaurant.name
-      ) {
-        const existingRestaurant =
-          await this.prisma.restaurant.findFirst({
-            where: {
-              name: dto.name,
+      if (dto.name && dto.name !== restaurant.name) {
+        const existingRestaurant = await this.prisma.restaurant.findFirst({
+          where: {
+            name: dto.name,
 
-              NOT: {
-                id: Number(id),
-              },
+            NOT: {
+              id: Number(id),
             },
-          });
+          },
+        });
 
         if (existingRestaurant) {
           return {
@@ -252,16 +225,15 @@ export class RestaurantService {
         }
       }
 
-      const updated =
-        await this.prisma.restaurant.update({
-          where: {
-            id: Number(id),
-          },
+      const updated = await this.prisma.restaurant.update({
+        where: {
+          id: Number(id),
+        },
 
-          data: {
-            ...dto,
-          },
-        });
+        data: {
+          ...dto,
+        },
+      });
 
       await this.actionLogger.logAction(
         {
@@ -299,17 +271,13 @@ export class RestaurantService {
     }
   }
 
-  async deleteRestaurant(
-    id: string,
-    issuer: Users,
-  ) {
+  async toggleRestaurantStatus(uuid: string, issuer: Users) {
     try {
-      const restaurant =
-        await this.prisma.restaurant.findFirst({
-          where: {
-            id: Number(id),
-          },
-        });
+      const restaurant = await this.prisma.restaurant.findFirst({
+        where: {
+          uuid: uuid,
+        },
+      });
 
       if (!restaurant) {
         return {
@@ -321,7 +289,7 @@ export class RestaurantService {
 
       await this.prisma.restaurant.update({
         where: {
-          id: Number(id),
+          uuid: uuid,
         },
 
         data: {
@@ -331,7 +299,7 @@ export class RestaurantService {
 
       await this.actionLogger.logAction(
         {
-          referenceId: id,
+          referenceId: restaurant.id,
 
           refereceType: 'RESTAURANT_MANAGEMENT',
 

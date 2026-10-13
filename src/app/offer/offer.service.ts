@@ -350,19 +350,19 @@ export class OfferService {
         return { status: 404, message: 'Offer not found' };
       }
 
-      // deactivateOffer-এ
+      await this.prisma.offer.update({
+        where: { id },
+        data: { isActive: false }, // ✅ আসল fix — Offer টেবিল আপডেট
+      });
+
       if (offer.menuItemId) {
         await this.prisma.menuItem.update({
           where: { id: offer.menuItemId },
           data: { isFeatured: false },
         });
       }
-
-      // Offer বন্ধ হলে MenuItem-এর featured status-ও বন্ধ করে দেওয়া হচ্ছে
-      await this.prisma.menuItem.update({
-        where: { id: offer.menuItemId },
-        data: { isFeatured: false },
-      });
+      // ✅ duplicate ব্লকটা বাদ দিলাম — একবারই যথেষ্ট,
+      // আর menuItemId null হলে আগেরটা crash করতো
 
       await this.actionLogger.logAction(
         {

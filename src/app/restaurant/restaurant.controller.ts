@@ -82,13 +82,16 @@ export class RestaurantController {
     permissionModule: PermissionModules.RESTAURANT,
     permissions: [ModulePermissions.DELETE],
   })
-  @Delete(':id')
+  @Delete(':uuid')
   async delete(
-    @Param('id') id: string,
+    @Param('uuid') uuid: string,
     @GetIssuer() issuer: Users,
     @Res() res: Response,
   ) {
-    const result = await this.restaurantService.deleteRestaurant(id, issuer);
+    const result = await this.restaurantService.toggleRestaurantStatus(
+      uuid,
+      issuer,
+    );
 
     return res.status(result.status).send(result);
   }

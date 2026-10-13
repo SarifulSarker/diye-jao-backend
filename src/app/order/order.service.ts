@@ -9,6 +9,7 @@ import { CreateOrderDto, UpdateOrderStatusDto } from './dto';
 import { ActionLogger } from 'utils/action-logger';
 import { ErrorLogger } from 'utils/error-logger';
 import { calculateFinalPrice } from 'utils/discount-price-calculate';
+import { generateOrderNumber, getDayBoundaries } from 'utils/order-number';
 // একবার DELIVERED/CANCELLED হয়ে গেলে আর কোথাও যাওয়া যাবে না
 const TERMINAL_STATUSES = ['DELIVERED', 'CANCELLED'];
 
@@ -110,32 +111,31 @@ export class OrderService {
       // 6. Transaction
       // ─────────────────────────────────────────────
       const result = await this.prisma.$transaction(async (tx) => {
-        // User's existing order count
-        const orderCount = await tx.order.count({
+        const now = new Date();
+        const { startOfDay, endOfDay } = getDayBoundaries(now);
+
+        // এই customer এর all-time order count
+        const userOrderCount = await tx.order.count({
           where: {
             customerId: issuer.id,
           },
         });
 
-        const userOrderCount = orderCount + 1;
+        // আজকের তারিখে overall (সব customer মিলিয়ে) order count
+        const dailyOrderCount = await tx.order.count({
+          where: {
+            createdAt: {
+              gte: startOfDay,
+              lte: endOfDay,
+            },
+          },
+        });
 
-        // YYYYMMDD
-        const now = new Date();
-
-        const year = now.getFullYear();
-        const month = String(now.getMonth() + 1).padStart(2, '0');
-        const day = String(now.getDate()).padStart(2, '0');
-
-        const date = `${year}${month}${day}`;
-
-        // User UUID short version
-        const shortUuid = issuer.uuid
-          .replace(/-/g, '')
-          .slice(0, 6)
-          .toUpperCase();
-
-        // ORD-YYYYMMDD-USER_ORDER_COUNT-SHORT_UUID
-        const orderNumber = `ORD-${date}-${userOrderCount}-${shortUuid}`;
+        const orderNumber = generateOrderNumber(
+          userOrderCount + 1,
+          dailyOrderCount + 1,
+          now,
+        );
 
         // ─────────────────────────────────────────
         // Create Order
@@ -167,10 +167,6 @@ export class OrderService {
           },
         });
 
-        // ─────────────────────────────────────────
-        // ✅ নতুন — প্রতিটা menu item এর totalOrderedCount বাড়াও
-        // (quantity অনুযায়ী increment, atomic update)
-        // ─────────────────────────────────────────
         await Promise.all(
           orderItemsData.map((item) =>
             tx.menuItem.update({
@@ -188,7 +184,6 @@ export class OrderService {
           order,
         };
       });
-
       // ─────────────────────────────────────────────
       // 7. Action Log
       // ─────────────────────────────────────────────
@@ -244,20 +239,25 @@ export class OrderService {
         filter.restaurantId = Number(query.restaurantId);
       }
 
-      // dateFrom/dateTo না পাঠালে filter apply হবে না (= "All Orders")
-      // dateFrom = dateTo পাঠালে সেই একদিনের অর্ডার (= "Today")
       if (query.dateFrom || query.dateTo) {
         filter.createdAt = {};
 
-        if (query.dateFrom) {
+        if (query.dateFrom && !query.dateTo) {
+          // শুধু start date দিলে -> ওইদিনের order-ই দেখাবে
           filter.createdAt.gte = dayjs(query.dateFrom).startOf('day').toDate();
-        }
-
-        if (query.dateTo) {
-          filter.createdAt.lte = dayjs(query.dateTo).endOf('day').toDate();
+          filter.createdAt.lte = dayjs(query.dateFrom).endOf('day').toDate();
+        } else {
+          // start + end দুটোই থাকলে -> range
+          if (query.dateFrom) {
+            filter.createdAt.gte = dayjs(query.dateFrom)
+              .startOf('day')
+              .toDate();
+          }
+          if (query.dateTo) {
+            filter.createdAt.lte = dayjs(query.dateTo).endOf('day').toDate();
+          }
         }
       }
-
       const [total, orders] = await Promise.all([
         this.prisma.order.count({
           where: filter,
