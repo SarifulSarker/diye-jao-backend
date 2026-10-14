@@ -108,9 +108,10 @@ export class OfferService {
   }
 
   // ── Get Active ────────────────────────────────────────
+
   async getActiveOffer() {
     try {
-      const offer = await this.prisma.offer.findFirst({
+      const offers = await this.prisma.offer.findMany({
         where: { isActive: true },
         include: {
           menuItem: {
@@ -126,16 +127,17 @@ export class OfferService {
             },
           },
         },
+        orderBy: { createdAt: 'desc' },
       });
 
       return {
         status: 200,
-        message: 'Active offer fetched successfully',
-        data: offer ?? null,
+        message: 'Active offers fetched successfully',
+        data: offers,
       };
     } catch (error) {
       return await this.errorLogger.errorlogger({
-        errorMessage: 'Error fetching active offer',
+        errorMessage: 'Error fetching active offers',
         errorStack: error,
         context: 'OfferService - getActiveOffer',
       });
@@ -297,24 +299,21 @@ export class OfferService {
   }
 
   // ── Activate ──────────────────────────────────────────
+
   async activateOffer(id: number, issuer: Users) {
     try {
-      const offer = await this.prisma.offer.findUnique({ where: { id } });
+      const offer = await this.prisma.offer.findUnique({
+        where: { id },
+      });
 
       if (!offer) {
         return { status: 404, message: 'Offer not found' };
       }
 
-      await this.prisma.$transaction([
-        this.prisma.offer.updateMany({
-          where: { isActive: true },
-          data: { isActive: false },
-        }),
-        this.prisma.offer.update({
-          where: { id },
-          data: { isActive: true },
-        }),
-      ]);
+      await this.prisma.offer.update({
+        where: { id },
+        data: { isActive: true },
+      });
 
       await this.actionLogger.logAction(
         {
