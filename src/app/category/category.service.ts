@@ -191,12 +191,11 @@ export class CategoryService {
     }
   }
 
-  async updateCategory(id: string, dto: UpdateCategoryDto, issuer: Users) {
+  async updateCategory(uuid: string, dto: UpdateCategoryDto, issuer: Users) {
     try {
-      const category = await this.prisma.category.findFirst({
-        where: {
-          id: Number(id),
-        },
+      // UUID দিয়ে category খুঁজে বের করা
+      const category = await this.prisma.category.findUnique({
+        where: { uuid },
       });
 
       if (!category) {
@@ -206,8 +205,10 @@ export class CategoryService {
         };
       }
 
-      // নিজেকে নিজের parent বানানো ঠেকানো (infinite loop প্রতিরোধ)
-      if (dto.parentId === Number(id)) {
+      const categoryId = category.id;
+
+      // নিজেকে নিজের parent বানানো ঠেকানো
+      if (dto.parentId === categoryId) {
         return {
           status: 400,
           message: 'A category cannot be its own parent',
@@ -226,6 +227,7 @@ export class CategoryService {
           };
         }
 
+        // সর্বোচ্চ category depth নিশ্চিত করা
         if (parent.parentId !== null) {
           return {
             status: 400,
@@ -233,9 +235,9 @@ export class CategoryService {
           };
         }
 
-        // যেই category-র নিজের children আছে (মানে সে নিজেই একটা parent), সেটাকে অন্য কারো child বানানো যাবে না
+        // যেসব category-র children আছে, সেগুলোকে subcategory করা যাবে না
         const hasChildren = await this.prisma.category.findFirst({
-          where: { parentId: Number(id) },
+          where: { parentId: categoryId },
         });
 
         if (hasChildren) {
@@ -249,15 +251,17 @@ export class CategoryService {
 
       const targetParentId =
         dto.parentId !== undefined ? dto.parentId : category.parentId;
-      const targetName = dto.name || category.name;
 
-      if (dto.name || dto.parentId !== undefined) {
+      const targetName = dto.name ?? category.name;
+
+      // একই parent-এর অধীনে duplicate category name ঠেকানো
+      if (dto.name !== undefined || dto.parentId !== undefined) {
         const existingCategory = await this.prisma.category.findFirst({
           where: {
             name: targetName,
             parentId: targetParentId ?? null,
             NOT: {
-              id: Number(id),
+              id: categoryId,
             },
           },
         });
@@ -270,18 +274,18 @@ export class CategoryService {
         }
       }
 
+      // Category update
       const updated = await this.prisma.category.update({
-        where: {
-          id: Number(id),
-        },
+        where: { uuid },
         data: {
           ...dto,
         },
       });
 
+      // Action log
       await this.actionLogger.logAction(
         {
-          referenceId: Number(id),
+          referenceId: categoryId,
           refereceType: 'CATEGORY_MANAGEMENT',
           action: 'UPDATE',
           context: 'CategoryService - updateCategory',
@@ -305,12 +309,11 @@ export class CategoryService {
     }
   }
 
-  async deleteCategory(id: string, issuer: Users) {
+  async deleteCategory(uuid: string, issuer: Users) {
     try {
-      const category = await this.prisma.category.findFirst({
-        where: {
-          id: Number(id),
-        },
+      // UUID দিয়ে category এবং তার relations খুঁজে বের করা
+      const category = await this.prisma.category.findUnique({
+        where: { uuid },
         include: {
           children: true,
           menuItems: true,
@@ -324,7 +327,9 @@ export class CategoryService {
         };
       }
 
-      // subcategory থাকলে delete করা যাবে না — আগে subcategory গুলো move/delete করতে হবে
+      const categoryId = category.id;
+
+      // Subcategory থাকলে delete করা যাবে না
       if (category.children.length > 0) {
         return {
           status: 400,
@@ -332,7 +337,7 @@ export class CategoryService {
         };
       }
 
-      // MenuItem attached থাকলেও delete করা যাবে না
+      // MenuItem assigned থাকলে delete করা যাবে না
       if (category.menuItems.length > 0) {
         return {
           status: 400,
@@ -340,15 +345,15 @@ export class CategoryService {
         };
       }
 
+      // UUID দিয়ে category delete করা
       await this.prisma.category.delete({
-        where: {
-          id: Number(id),
-        },
+        where: { uuid },
       });
 
+      // Action log
       await this.actionLogger.logAction(
         {
-          referenceId: Number(id),
+          referenceId: categoryId,
           refereceType: 'CATEGORY_MANAGEMENT',
           action: 'DELETE',
           context: 'CategoryService - deleteCategory',

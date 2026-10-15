@@ -15,7 +15,7 @@ import { OrderModule } from './app/order/order.module';
 import { RoleModule } from './app/role/role.module';
 import { OfferModule } from './app/offer/offer.module';
 import { DashboardModule } from './app/dashboard/dashboard.module';
-import { LogModule } from './app/logs/log.module';
+import { LogModule } from './app/user-logs/log.module';
 
 @Module({
   imports: [
