@@ -65,7 +65,7 @@ export class DeliveryChargeService {
   async getAllDeliveryCharges(query: any) {
     try {
       const page = query.page ? Number(query.page) - 1 : 0;
-      const pageSize = query.pageSize ? Number(query.pageSize) : 10;
+      const pageSize = query.pageSize ? Number(query.pageSize) : 100;
 
       let filter: any = {};
 

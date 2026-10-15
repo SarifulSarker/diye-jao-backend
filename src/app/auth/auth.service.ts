@@ -126,7 +126,6 @@ export class AuthService {
   }
   async login(dto: LoginDto, skipPassCheck: boolean = false) {
     try {
-      console.log(dto.phone, ' ---', dto.password);
       const user = await this.prisma.users.findFirst({
         where: {
           phone: dto.phone,
