@@ -1,7 +1,12 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../modules/prisma/prisma.service';
-import { CreateUserDto, LoginDto, ResetPasswordDto } from './dto/auth.dto';
+import {
+  CreateUserDto,
+  LoginDto,
+  RegisterPushTokenDto,
+  ResetPasswordDto,
+} from './dto/auth.dto';
 import { ErrorLogger } from 'utils/error-logger';
 import { JwtSign } from 'utils/jwt-sign';
 import { ActionLogger } from 'utils/action-logger';
@@ -152,7 +157,26 @@ export class AuthService {
           message: 'Your password is incorrect',
         };
       }
-
+      if (dto.fcmToken && dto.deviceId) {
+        await this.prisma.adminPushToken.upsert({
+          where: {
+            userId_deviceId: {
+              userId: user.id,
+              deviceId: dto.deviceId,
+            },
+          },
+          create: {
+            userId: user.id,
+            deviceId: dto.deviceId,
+            fcmToken: dto.fcmToken,
+            platform: dto.platform || 'Web',
+          },
+          update: {
+            fcmToken: dto.fcmToken,
+            platform: dto.platform || 'Web',
+          },
+        });
+      }
       const { tokenId } = await this.jwtSign.signToken(user);
       const { refreshTokenId } = await this.jwtSign.signRefreshToken(user);
 
@@ -189,15 +213,26 @@ export class AuthService {
   async logout({
     token,
     refreshToken,
+    deviceId,
     issuer,
   }: {
     token: string;
     refreshToken: string;
+    deviceId?: string;
     issuer: Users;
   }) {
     try {
       await this.redisRepository.delete('USER-AUTH-TOKEN', token);
       await this.redisRepository.delete('USER-REFRESH-TOKEN', refreshToken);
+
+      if (deviceId) {
+        await this.prisma.adminPushToken.deleteMany({
+          where: {
+            userId: issuer.id,
+            deviceId,
+          },
+        });
+      }
 
       await this.actionlogger.logAction(
         {
@@ -370,6 +405,61 @@ export class AuthService {
         errorMessage: 'Error resetting password',
         errorStack: error,
         context: 'AuthService - resetPassword',
+      });
+    }
+  }
+
+  async registerPushToken(dto: RegisterPushTokenDto, issuer: Users) {
+    try {
+      // নিশ্চিত করি যে token register করা user SUPER_ADMIN
+      const user = await this.prisma.users.findUnique({
+        where: { id: issuer.id },
+        include: { roleInfo: true },
+      });
+
+      if (!user || user.roleInfo?.role !== 'SUPER_ADMIN') {
+        return {
+          status: 403,
+          message: 'Only SUPER_ADMIN can register push tokens',
+        };
+      }
+
+      // একই device-এর পুরোনো token এবং অন্য user/device-এ
+      // থাকা একই token সরিয়ে নতুন token সংরক্ষণ করি।
+      await this.prisma.$transaction(async (tx) => {
+        await tx.adminPushToken.deleteMany({
+          where: {
+            OR: [
+              {
+                userId: user.id,
+                deviceId: dto.deviceId,
+              },
+              {
+                fcmToken: dto.fcmToken,
+              },
+            ],
+          },
+        });
+
+        await tx.adminPushToken.create({
+          data: {
+            userId: user.id,
+            deviceId: dto.deviceId,
+            fcmToken: dto.fcmToken,
+            platform: dto.platform || 'Web',
+          },
+        });
+      });
+
+      return {
+        status: 200,
+        message: 'Push token registered successfully',
+      };
+    } catch (error) {
+      return await this.errorlogger.errorlogger({
+        errorMessage: 'Error registering push token',
+        errorStack: error,
+        context: 'AuthService - registerPushToken',
       });
     }
   }

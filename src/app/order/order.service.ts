@@ -5,7 +5,7 @@ import { randomUUID } from 'crypto';
 import { PrismaService } from '../modules/prisma/prisma.service';
 import * as dayjs from 'dayjs';
 import { CreateOrderDto, UpdateOrderStatusDto } from './dto';
-
+import { FirebaseAdminService } from '../../firebase/firebase-admin.service';
 import { ActionLogger } from 'utils/action-logger';
 import { ErrorLogger } from 'utils/error-logger';
 import { calculateFinalPrice } from 'utils/discount-price-calculate';
@@ -19,6 +19,7 @@ export class OrderService {
     private prisma: PrismaService,
     private actionLogger: ActionLogger,
     private errorLogger: ErrorLogger,
+    private readonly firebaseAdminService: FirebaseAdminService,
   ) {}
 
   async createOrder(dto: CreateOrderDto, issuer: Users) {
@@ -198,9 +199,12 @@ export class OrderService {
         },
         issuer.id,
       );
-
       // ─────────────────────────────────────────────
-      // 8. Response
+      // 8. Notify Admins
+      // ─────────────────────────────────────────────
+      await this.notifyAdminsAboutNewOrder(result.order);
+      // ─────────────────────────────────────────────
+      // 9. Response
       // ─────────────────────────────────────────────
       return {
         status: 201,
@@ -428,6 +432,81 @@ export class OrderService {
         errorStack: error,
         context: 'OrderService - updateOrderStatus',
       });
+    }
+  }
+
+  private async notifyAdminsAboutNewOrder(order: {
+    id: number;
+    orderNumber: string;
+    total: unknown;
+  }) {
+    try {
+      const registeredTokens = await this.prisma.adminPushToken.findMany({
+        include: {
+          user: { include: { roleInfo: true } },
+        },
+      });
+
+      const adminTokens = registeredTokens.filter(
+        (item) => item.user.roleInfo?.role === 'SUPER_ADMIN',
+      );
+
+      const tokens = [...new Set(adminTokens.map((item) => item.fcmToken))];
+
+      if (tokens.length === 0) {
+        console.warn(
+          `[FCM] No SUPER_ADMIN tokens. Total tokens in DB: ${registeredTokens.length}`,
+        );
+        return;
+      }
+
+      const response =
+        await this.firebaseAdminService.messaging.sendEachForMulticast({
+          tokens,
+          data: {
+            title: 'Diye Jao - New Order!',
+            body: `Order ${order.orderNumber} received. Total: ৳${Number(order.total).toFixed(2)}`,
+            orderId: String(order.id),
+            orderNumber: order.orderNumber,
+            url: '/admin/orders',
+          },
+          webpush: {
+            headers: {
+              Urgency: 'high',
+              TTL: '300',
+            },
+          },
+        });
+
+      const invalidTokens: string[] = [];
+
+      response.responses.forEach((result, index) => {
+        if (result.success) return;
+
+        const code = result.error?.code;
+        console.error(
+          `[FCM] fail token=${tokens[index].slice(0, 15)}... code=${code}`,
+        );
+
+        if (
+          code === 'messaging/registration-token-not-registered' ||
+          code === 'messaging/invalid-registration-token'
+        ) {
+          invalidTokens.push(tokens[index]);
+        }
+      });
+
+      if (invalidTokens.length > 0) {
+        await this.prisma.adminPushToken.deleteMany({
+          where: { fcmToken: { in: invalidTokens } },
+        });
+      }
+
+      console.log(
+        `[FCM] Order ${order.orderNumber}: ${response.successCount} successful, ${response.failureCount} failed, ${tokens.length} token(s).`,
+      );
+    } catch (error) {
+      console.error('[FCM] Failed to send order notification:', error);
     }
   }
 }

@@ -16,6 +16,7 @@ import { RoleModule } from './app/role/role.module';
 import { OfferModule } from './app/offer/offer.module';
 import { DashboardModule } from './app/dashboard/dashboard.module';
 import { LogModule } from './app/user-logs/log.module';
+import { FirebaseAdminModule } from './firebase/firebase-admin.module';
 
 @Module({
   imports: [
@@ -32,7 +33,8 @@ import { LogModule } from './app/user-logs/log.module';
     RoleModule,
     OfferModule,
     DashboardModule,
-    LogModule
+    LogModule,
+    FirebaseAdminModule,
   ],
   controllers: [],
   providers: [

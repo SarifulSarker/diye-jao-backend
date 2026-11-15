@@ -52,8 +52,25 @@ model Users {
   orders     Order[]
   reviews    Review[]
   actionLogs ActionLogs[]
+  pushTokens AdminPushToken[]
 
   @@map("users")
+}
+
+model AdminPushToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  deviceId  String
+  fcmToken  String   @unique
+  platform  String   @default("Web")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user Users @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceId])
+  @@index([userId])
+  @@map("admin_push_tokens")
 }
 
 // 
@@ -164,7 +181,7 @@ model Offer {
   // ✅ price/isCombo সরানো হলো — এখন MenuItem-ই একমাত্র সত্য (source of truth)
   menuItem   MenuItem? @relation(fields: [menuItemId], references: [id])
   menuItemId Int?      @unique // একটা MenuItem-এ একটাই active promo banner থাকবে
- 
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

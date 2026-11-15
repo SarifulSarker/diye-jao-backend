@@ -5,6 +5,8 @@ import {
   IsString,
   MinLength,
   Matches,
+  MaxLength,
+  IsIn,
 } from 'class-validator';
 
 export class CreateUserDto {
@@ -38,6 +40,18 @@ export class LoginDto {
   @IsNotEmpty()
   @MinLength(6)
   password: string;
+
+  @IsOptional()
+  @IsString()
+  fcmToken?: string;
+
+  @IsOptional()
+  @IsString()
+  deviceId?: string;
+
+  @IsOptional()
+  @IsString()
+  platform?: string;
 }
 export class VerifySignupOtpDto {
   @IsString()
@@ -75,4 +89,18 @@ export class ResetPasswordDto {
   @IsNotEmpty()
   @MinLength(6, { message: 'Password কমপক্ষে ৬ character হতে হবে' })
   newPassword: string;
+}
+export class RegisterPushTokenDto {
+  @IsString()
+  @IsNotEmpty()
+  fcmToken: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  deviceId: string;
+
+  @IsString()
+  @IsIn(['Web'])
+  platform: string = 'Web';
 }
